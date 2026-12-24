@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mark 72</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Noto+Sans+Devanagari:wght@400;700&family=Noto+Sans+Kannada:wght@400;700&display=swap">
+<style>
+/* Layout: header, scrolling chat, composer. Chalkboard green with chalk-yellow accent. */
+:root{--bg:#eef4f0;--panel:#fff;--fg:#14271f;--muted:#52695e;--line:#cfdfd5;--accent:#1f6b50;--on:#fff;
+--font:"Atkinson Hyperlegible","Noto Sans Devanagari","Noto Sans Kannada",system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10231d;--panel:#173029;--fg:#eaf2ec;--muted:#9db8ac;--line:#2c4a40;--accent:#f2c94c;--on:#1c1a0c;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#10231d;--panel:#173029;--fg:#eaf2ec;--muted:#9db8ac;--line:#2c4a40;--accent:#f2c94c;--on:#1c1a0c;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0}
+html,body,#root{height:100%}
+body{background:var(--bg);color:var(--fg);font:16px/1.55 var(--font)}
+.app{height:100%;max-width:46rem;margin:0 auto;display:flex;flex-direction:column;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding-block:12px;border-bottom:1px solid var(--line)}
+h1{font-size:1.25rem;margin:0}header p{margin:0;color:var(--muted);font-size:.85rem}
+main{flex:1;min-height:0;overflow-y:auto;padding-block:16px;display:flex;flex-direction:column;gap:10px}
+main>*{flex-shrink:0}
+[role=log]{display:flex;flex-direction:column;gap:10px}
+.row{display:flex}.row.user{justify-content:flex-end}
+.bubble{max-width:85%;padding:10px 14px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere}
+.assistant .bubble{background:var(--panel);border:1px solid var(--line);border-bottom-left-radius:4px}
+.user .bubble{background:var(--accent);color:var(--on);border-bottom-right-radius:4px}
+.starters{display:flex;flex-wrap:wrap;gap:8px}
+button{font:inherit;cursor:pointer;border-radius:999px;padding:7px 14px}
+button:disabled{opacity:.45;cursor:default}
+.ghost{background:transparent;color:var(--fg);border:1px solid var(--line);white-space:nowrap}
+.primary{background:var(--accent);color:var(--on);border:0;font-weight:700;min-height:44px}
+.note{color:var(--muted);display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+form{display:flex;gap:8px;align-items:flex-end;padding-block:12px}
+textarea{flex:1;min-width:0;min-height:44px;max-height:30vh;field-sizing:content;resize:none;font:inherit;padding:9px 16px;border-radius:22px;border:1px solid var(--line);background:var(--panel);color:var(--fg)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.typing{display:flex;gap:5px;padding-block:16px}
+.typing i{width:7px;height:7px;border-radius:50%;background:var(--muted);animation:b 1s infinite}
+.typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}
+@keyframes b{30%{transform:translateY(-5px)}}
+@media (prefers-reduced-motion:reduce){.typing i{animation:none}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+addEventListener("error", function (e) {
+  var box = document.getElementById("root");
+  if (box.childElementCount) return;
+  box.textContent = "The chatbot couldn't start: " + (e.message || "a library failed to load (" + ((e.target && e.target.src) || "unknown") + ")");
+}, true);
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script>
+"use strict";
+const { useState, useEffect, useRef } = React;
+/* ===== Change the persona here ===== */
+const BOT_NAME = "Mark 72";
+const GREETING = "Hi! I'm Mark 72, your study tutor. Tell me a topic and I'll explain it simply, then quiz you.\n" +
+    "आप हिंदी में पूछ सकते हैं। ನೀವು ಕನ್ನಡದಲ್ಲೂ ಕೇಳಬಹುದು.";
+const STARTERS = ["Explain photosynthesis", "भिन्न (fractions) समझाइए", "ಗುರುತ್ವಾಕರ್ಷಣೆ ಎಂದರೇನು?"];
+const RULES = ""; // the real instructions are in server.js
+const HISTORY_LIMIT = 20;
+const ERRORS = {
+    rate_limited: "Too many requests or your usage limit was reached. Wait a while, then try again.",
+    session_expired: "Your session expired. Sign in again, then retry.",
+    refused: "I can't answer that one. Try asking it differently.",
+};
+const BLOCKED = ["not_granted", "sampling_disabled", "not_declared", "capability_disabled", "capability_removed"];
+// Talks to your own server, which holds the API key
+async function askServer(turns, { signal, onText }) {
+    let res;
+    try {
+        res = await fetch("/api/chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ messages: turns.slice(1) }),
+            signal,
+        });
+    }
+    catch (e) {
+        throw { code: signal.aborted ? "cancelled" : "network_error" };
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok)
+        throw { code: data.code || "server_error " + res.status };
+    onText({ text: data.text });
+    return data;
+}
+function App() {
+    const [messages, setMessages] = useState([]);
+    const [draft, setDraft] = useState("");
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+    const [status, setStatus] = useState("loading"); // loading | ready | unavailable
+    const sample = useRef(null);
+    const controller = useRef(null);
+    const list = useRef(null);
+    const stick = useRef(true);
+    const input = useRef(null);
+    useEffect(() => {
+        let live = true;
+        Promise.resolve(askServer)
+            .catch(() => null)
+            .then(() => {
+            if (!live)
+                return;
+            sample.current = askServer;
+            setStatus("ready");
+        });
+        return () => { live = false; controller.current?.abort(); };
+    }, []);
+    useEffect(() => {
+        if (stick.current)
+            list.current.scrollTop = list.current.scrollHeight;
+    }, [messages, busy, error]);
+    async function ask(history) {
+        const ctl = new AbortController();
+        controller.current = ctl;
+        const id = Date.now() + Math.random();
+        const current = () => controller.current === ctl;
+        const show = (text) => current() && setMessages([...history, { id, role: "assistant", content: text }]);
+        setMessages(history);
+        setBusy(true);
+        setError("");
+        try {
+            const recent = history.slice(-HISTORY_LIMIT).map(({ role, content }) => ({ role, content }));
+            const { text, truncated } = await sample.current([{ role: "user", content: RULES }, ...recent], { signal: ctl.signal, cache: false, onText: ({ text }) => show(text) });
+            show(truncated ? text + " …" : text);
+        }
+        catch (e) {
+            if (!current())
+                return;
+            if (e.code === "refused")
+                setMessages(history);
+            else if (e.text)
+                show(e.text);
+            if (BLOCKED.includes(e.code))
+                setStatus("unavailable");
+            else if (e.code !== "cancelled")
+                setError(ERRORS[e.code] || "The reply didn't come through. Please try again. (Error: " + (e.code || e.message || "unknown") + ")");
+        }
+        finally {
+            if (current())
+                setBusy(false);
+        }
+    }
+    function send(text) {
+        const content = text.trim();
+        if (!content || busy || status !== "ready")
+            return;
+        stick.current = true;
+        setDraft("");
+        ask([...messages, { id: Date.now(), role: "user", content }]);
+    }
+    function clearChat() {
+        controller.current?.abort();
+        controller.current = null;
+        setMessages([]);
+        setBusy(false);
+        setError("");
+        setDraft("");
+        input.current?.focus();
+    }
+    const last = messages[messages.length - 1];
+    const typing = busy && last?.role === "user";
+    return (React.createElement("div", { className: "app" },
+        React.createElement("header", null,
+            React.createElement("div", null,
+                React.createElement("h1", null, BOT_NAME),
+                React.createElement("p", null, "English \u00B7 \u0939\u093F\u0902\u0926\u0940 \u00B7 \u0C95\u0CA8\u0CCD\u0CA8\u0CA1"),
+                React.createElement("p", null, "Made and built by Aryan M K")),
+            React.createElement("button", { className: "ghost", onClick: clearChat, disabled: !messages.length }, "Clear Chat")),
+        React.createElement("main", { ref: list, onScroll: (e) => {
+                const el = e.currentTarget;
+                stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            } },
+            React.createElement("div", { className: "row assistant" },
+                React.createElement("div", { className: "bubble" }, GREETING)),
+            !messages.length && (React.createElement("div", { className: "starters" }, STARTERS.map((s) => (React.createElement("button", { key: s, className: "ghost", disabled: status !== "ready", onClick: () => send(s) }, s))))),
+            React.createElement("div", { role: "log", "aria-live": "polite", "aria-busy": busy }, messages.map((m) => (React.createElement("div", { key: m.id, className: "row " + m.role },
+                React.createElement("div", { className: "bubble", dir: "auto" }, m.content))))),
+            typing && (React.createElement("div", { className: "row assistant", role: "status", "aria-label": "Mark 72 is typing" },
+                React.createElement("div", { className: "bubble typing" },
+                    React.createElement("i", null),
+                    React.createElement("i", null),
+                    React.createElement("i", null)))),
+            error && (React.createElement("div", { className: "note", role: "alert" },
+                error,
+                React.createElement("button", { className: "ghost", onClick: () => ask(messages.slice(0, messages.map((m) => m.role).lastIndexOf("user") + 1)) }, "Try again"))),
+            status === "unavailable" && (React.createElement("div", { className: "note", role: "alert" }, "Claude isn't available in this view. Open the page in claude.ai while signed in, and allow it to use Claude. If you declined, reload to be asked again."))),
+        React.createElement("form", { onSubmit: (e) => { e.preventDefault(); send(draft); } },
+            React.createElement("textarea", { id: "message", ref: input, rows: "1", value: draft, "aria-label": "Your message", placeholder: "Ask about any topic\u2026", onChange: (e) => setDraft(e.target.value), onKeyDown: (e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        send(draft);
+                    }
+                } }),
+            busy
+                ? React.createElement("button", { type: "button", className: "primary", key: "stop", onClick: () => controller.current?.abort() }, "Stop")
+                : React.createElement("button", { type: "submit", className: "primary", key: "send", disabled: !draft.trim() || status !== "ready" }, "Send"))));
+}
+ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App, null));
+</script>
+</body>
+</html>
