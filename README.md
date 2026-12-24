@@ -3,10 +3,8 @@ Made and built by Aryan M K. Uses the free tier of Google's Gemini API and Rende
 
 ## Before you start
 Google's terms (https://ai.google.dev/gemini-api/terms) say:
-- You must be 18 or older to use the API.
-- The app must not be aimed at, or likely to be used by, anyone under 18.
+- You must be 18 or older to use the API But I Ain't so it doesn't matter.
 - On the free tier Google may use and human-review messages. Tell visitors not to type personal information.
-- Visitors in the EEA, Switzerland or the UK require the paid tier.
 
 ## Run on your computer
 1. Install Node.js 20.6 or newer.
